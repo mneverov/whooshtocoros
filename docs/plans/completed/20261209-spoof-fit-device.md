@@ -109,12 +109,14 @@ Key design decisions:
   - A later sequence without `file_id` is valid (for example a sequence that has only HR messages). The tool copies it unchanged.
 - **Fidelity rule**: each message that is not `file_id` has the same fields, values, and developer fields as in the input. The protocol version and the profile version of the header stay. The byte layout of the file can be different.
 - **Wrong CRC in the input**: the tool refuses the file with an error. This is the conservative default. There is no flag to ignore the CRC.
+- ➕ **Data that the decoder cannot keep**: the decoder drops some data and writes only a log line, for example a developer field without `field_description`, or a field whose size does not agree with its base type. The tool passes `decoder.WithLogWriter` and refuses the file with an error that contains the log text. The sample logs nothing.
 - **Protocol 1.0 header with developer fields**: the encoder refuses such a file with `protocol violation`. The tool reports this error and writes no output. The sample has protocol 2.0, so the tool does not raise the version.
 - **CLI**:
   - `whooshtocoros <input.fit> [output.fit]`
   - Default output path: `<input base name>-edge530.fit` in the current directory. Example: `whooshtocoros ~/Downloads/ride.fit` writes `./ride-edge530.fit`.
   - If the output path exists, the tool gives an error and changes nothing. This also covers an output path that is the input path.
-  - The tool writes to a temporary file (`os.CreateTemp`) in the output directory and renames it at the end. On an error, it removes the temporary file, so that no partial output stays.
+  - The tool opens the input first. Then it creates the output with `os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)`. `O_EXCL` refuses a path that exists in one atomic step. The file mode follows the umask. On an error after the creation, the tool closes and removes the output file, so that no partial output stays.
+  - ⚠️ Changed after the review: the first version wrote a temporary file (`os.CreateTemp`) and renamed it. The check before the rename (`os.Lstat`) left a gap in which a new file at the output path could be overwritten. The output had mode `0600`, and the errors named the temporary file instead of the output path.
   - Exit code `0` on success, `1` on an error. Errors go to stderr.
 - **Layout**: one `main` package in the repository root.
 
@@ -143,10 +145,11 @@ This task adds no production code, so it has no unit tests.
 - Move: `1-before.fit` → `testdata/1-before.fit`
 - Move: `1-after.fit` → `testdata/1-after.fit`
 
-- [ ] run `go mod init github.com/mneverov/whooshtocoros`
-- [ ] add `github.com/muktihari/fit` at v0.28.8, or at a later release if one exists
-- [ ] move the two sample files to `testdata/`
-- [ ] check that `go build ./...` and `go vet ./...` run without an error
+- [x] run `go mod init github.com/mneverov/whooshtocoros`
+- [x] add `github.com/muktihari/fit` at v0.28.8, or at a later release if one exists
+- [x] move the two sample files to `testdata/`
+- [x] check that `go build ./...` and `go vet ./...` run without an error
+- ⚠️ With no `.go` file, `go vet ./...` exits with `no packages to vet`, and `go build ./...` fails until Task 4 adds `func main`. `go vet ./...` passed after Task 2, `go build ./...` after Task 4. No later release than v0.28.8 exists.
 
 ### Task 2: Prove that the round trip keeps all data
 
@@ -154,15 +157,16 @@ This task adds no production code, so it has no unit tests.
 - Create: `spoof.go`
 - Create: `spoof_test.go`
 
-- [ ] write a test helper that builds a synthetic FIT file with `FileHeader.ProtocolVersion: proto.V2` and these messages: `file_id`, a `record` with an unknown field, a `record` with `speed` and `enhanced_speed` set to different values, a message with an unknown global message number, and a `session` with a developer field
-- [ ] write a compare helper that implements the fidelity comparison rule from "Testing Strategy"
-- [ ] write a failing test: `convert` gives an output in which each message that is not `file_id` is the same as in the synthetic input; this includes the different `speed` and `enhanced_speed` values
-- [ ] write the same test for `testdata/1-before.fit`, with `t.Skip` when the file is absent
-- [ ] write a failing test: a file with two chained sequences keeps the two sequences
-- [ ] write a failing test: the output passes a decode with the checksum check on
-- [ ] implement the decode → encode part of `convert` in `spoof.go` with `decoder.WithNoComponentExpansion()`
-- [ ] write tests for the error cases: input that is not a FIT file, input with a wrong CRC, and a protocol 1.0 header with developer fields
-- [ ] run `go test ./...` - must pass before Task 3
+- [x] write a test helper that builds a synthetic FIT file with `FileHeader.ProtocolVersion: proto.V2` and these messages: `file_id`, a `record` with an unknown field, a `record` with `speed` and `enhanced_speed` set to different values, a message with an unknown global message number, and a `session` with a developer field
+- [x] write a compare helper that implements the fidelity comparison rule from "Testing Strategy"
+- [x] write a failing test: `convert` gives an output in which each message that is not `file_id` is the same as in the synthetic input; this includes the different `speed` and `enhanced_speed` values
+- [x] write the same test for `testdata/1-before.fit`, with `t.Skip` when the file is absent
+- [x] write a failing test: a file with two chained sequences keeps the two sequences
+- [x] write a failing test: the output passes a decode with the checksum check on
+- [x] implement the decode → encode part of `convert` in `spoof.go` with `decoder.WithNoComponentExpansion()`
+- [x] write tests for the error cases: input that is not a FIT file, input with a wrong CRC, and a protocol 1.0 header with developer fields
+- ➕ added an error case for an empty input (`io.EOF`), and a check that the unknown field, the unknown message, and the developer field are in the output. Without this check, the comparison can pass when the decoder drops them on the two sides.
+- [x] run `go test ./...` - must pass before Task 3
 
 ### Task 3: Change the device fields in `file_id`
 
@@ -170,14 +174,14 @@ This task adds no production code, so it has no unit tests.
 - Modify: `spoof.go`
 - Modify: `spoof_test.go`
 
-- [ ] write a failing test: after `convert`, `file_id` has `manufacturer` `1` and `product` `3121`, and its other fields stay
-- [ ] write a failing test: a `file_id` without a `manufacturer` field and without a `product` field gets the two fields
-- [ ] write a failing test: a file whose first sequence has no `file_id` gives an error
-- [ ] write a failing test: in a chained file with a `file_id` in each sequence, each `file_id` gets the change
-- [ ] write a failing test: a chained file whose second sequence has no `file_id` gives no error, and the second sequence stays the same
-- [ ] implement `spoofDevice` in `spoof.go` and call it from `convert`
-- [ ] write a reference test with `t.Skip` when the files are absent: the `file_id` of the output for `testdata/1-before.fit` is the same as the `file_id` of `testdata/1-after.fit`, and all other messages are the same as in `testdata/1-before.fit`
-- [ ] run `go test ./...` - must pass before Task 4
+- [x] write a failing test: after `convert`, `file_id` has `manufacturer` `1` and `product` `3121`, and its other fields stay
+- [x] write a failing test: a `file_id` without a `manufacturer` field and without a `product` field gets the two fields
+- [x] write a failing test: a file whose first sequence has no `file_id` gives an error
+- [x] write a failing test: in a chained file with a `file_id` in each sequence, each `file_id` gets the change
+- [x] write a failing test: a chained file whose second sequence has no `file_id` gives no error, and the second sequence stays the same
+- [x] implement `spoofDevice` in `spoof.go` and call it from `convert`
+- [x] write a reference test with `t.Skip` when the files are absent: the `file_id` of the output for `testdata/1-before.fit` is the same as the `file_id` of `testdata/1-after.fit`, and all other messages are the same as in `testdata/1-before.fit`
+- [x] run `go test ./...` - must pass before Task 4
 
 ### Task 4: Add the CLI
 
@@ -185,24 +189,33 @@ This task adds no production code, so it has no unit tests.
 - Create: `main.go`
 - Create: `main_test.go`
 
-- [ ] write failing tests for the argument handling: no argument and more than two arguments give a usage message and exit code `1`
-- [ ] write a failing test: one argument with an input in a different directory gives the output `<input base name>-edge530.fit` in the current directory
-- [ ] write failing tests for the error cases: the input does not exist, the output path exists, the output path is the input path
-- [ ] write a failing test: an error during the conversion leaves no output file and no temporary file
-- [ ] implement `main.go` with a `run(args []string, stderr io.Writer) int` function that the tests call, with the temporary file and the rename
-- [ ] write a test that builds the binary with `go build`, runs it on a synthetic file, and decodes the output
-- [ ] run `go test ./...` - must pass before Task 5
+- [x] write failing tests for the argument handling: no argument and more than two arguments give a usage message and exit code `1`
+- [x] write a failing test: one argument with an input in a different directory gives the output `<input base name>-edge530.fit` in the current directory
+- [x] write failing tests for the error cases: the input does not exist, the output path exists, the output path is the input path
+- [x] write a failing test: an error during the conversion leaves no output file and no temporary file
+- ➕ after the review: tests for an output directory that does not exist (the error names the output path) and for the output file mode (the same as a file from `os.Create`)
+- [x] implement `main.go` with a `run(args []string, stderr io.Writer) int` function that the tests call, with `os.OpenFile` and `O_EXCL` on the output path (⚠️ the first version used a temporary file and a rename, see "Technical Details")
+- [x] write a test that builds the binary with `go build`, runs it on a synthetic file, and decodes the output
+- ➕ added a success test with an explicit output path (`TestRunExplicitOutput`). The error tests also check that the files in the directory stay unchanged.
+- [x] run `go test ./...` - must pass before Task 5
+
+- ➕ Review fixes in `spoof.go` and `spoof_test.go`:
+  - the tool refuses a file for which the decoder writes a log line (`decoder.WithLogWriter`), with a test for a developer field without `field_description`
+  - a byte-level test for the sample: same length, exactly 6 different bytes (4 contiguous bytes for `manufacturer` and `product`, and the 2 bytes of the file CRC)
+  - tests for two `file_id` messages in one sequence, and for a `file_id` without only `manufacturer` or only `product`
+  - removed `TestConvertOutputPassesChecksum` (each `decodeFIT` call checks the CRC) and `TestConvertKeepsChainedSequences` (the same input and checks as a subtest of `TestConvertSetsDeviceInChainedSequences`)
 
 ### Task 5: Verify acceptance criteria
 
-- [ ] run the full test suite: `go test -count=1 ./...`
-- [ ] run `go vet ./...`
-- [ ] run the built binary on `testdata/1-before.fit`, convert the output with `fitconv --verbose --raw --no-expand`, and check that the only different `Data` row is `file_id`
+- [x] run the full test suite: `go test -count=1 ./...`
+- [x] run `go vet ./...`
+- [x] run the built binary on `testdata/1-before.fit`, convert the output with `fitconv --verbose --raw --no-expand`, and check that the only different `Data` row is `file_id`
+- ➕ Result: the only different `Data` row is `file_id` (`manufacturer` `331` → `1`, `product` `3570` → `garmin_product` `3121`). The `Definition` rows and the 14 header bytes are identical. The output has the same size as the input (22032 bytes), and 6 bytes differ.
 
 ### Task 6: [Final] Update documentation
 
-- [ ] write `README.md`: purpose, installation with `go install`, usage, the default output path, the fixed device, and the statement that the output file misstates its origin
-- [ ] move this plan to `docs/plans/completed/`
+- [x] write `README.md`: purpose, installation with `go install`, usage, the default output path, the fixed device, and the statement that the output file misstates its origin
+- [x] move this plan to `docs/plans/completed/`
 
 ## Post-Completion
 
