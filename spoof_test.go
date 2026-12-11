@@ -170,9 +170,21 @@ func devFieldsOf(m proto.Message) []testDevField {
 	return fs
 }
 
-// assertSameExceptFileID applies the fidelity comparison rule of the plan.
+// addedEnhancedFields returns the numbers of the enhanced_* fields that out has and in does not have.
+func addedEnhancedFields(in, out proto.Message) map[byte]bool {
+	added := map[byte]bool{}
+	for _, f := range out.Fields {
+		if strings.HasPrefix(f.Name, "enhanced_") && in.FieldByNum(f.Num) == nil {
+			added[f.Num] = true
+		}
+	}
+	return added
+}
+
+// assertKeepsData applies the fidelity comparison rule of the plan.
 // It compares the header versions, the sequences, the message order, and all messages except file_id.
-func assertSameExceptFileID(t *testing.T, in, out []byte) {
+// It ignores the enhanced_* fields that convert adds. TestConvertAddsEnhancedFields checks their values.
+func assertKeepsData(t *testing.T, in, out []byte) {
 	t.Helper()
 	inFITs, outFITs := decodeFIT(t, in), decodeFIT(t, out)
 	if len(inFITs) != len(outFITs) {
@@ -195,7 +207,10 @@ func assertSameExceptFileID(t *testing.T, in, out []byte) {
 			if inM[i].Num == mesgnum.FileId {
 				continue
 			}
-			if got, want := fieldsOf(outM[i]), fieldsOf(inM[i]); !reflect.DeepEqual(got, want) {
+			added := addedEnhancedFields(inM[i], outM[i])
+			kept := outM[i]
+			kept.Fields = slices.DeleteFunc(slices.Clone(kept.Fields), func(f proto.Field) bool { return added[f.Num] })
+			if got, want := fieldsOf(kept), fieldsOf(inM[i]); !reflect.DeepEqual(got, want) {
 				t.Errorf("sequence %d, message %d (%v): fields:\ngot  %+v\nwant %+v", s, i, inM[i].Num, got, want)
 			}
 			if got, want := devFieldsOf(outM[i]), devFieldsOf(inM[i]); !reflect.DeepEqual(got, want) {
@@ -221,7 +236,7 @@ func readSample(t *testing.T, name string) []byte {
 func TestConvertKeepsData(t *testing.T) {
 	in := encodeFIT(t, syntheticFIT(syntheticMesgs(defaultFileIDMesg())))
 	out := convertBytes(t, in)
-	assertSameExceptFileID(t, in, out)
+	assertKeepsData(t, in, out)
 
 	// The comparison above passes also if the decoder drops data on the two sides.
 	// Thus the test checks that the special data is in the output.
@@ -271,7 +286,7 @@ func TestConvertKeepsStoredSpeedAndEnhancedSpeed(t *testing.T) {
 
 func TestConvertKeepsSampleData(t *testing.T) {
 	in := readSample(t, "testdata/1-before.fit")
-	assertSameExceptFileID(t, in, convertBytes(t, in))
+	assertKeepsData(t, in, convertBytes(t, in))
 }
 
 // setProtocolV1 changes the protocol version in the header of a single-sequence file to 1.0.
@@ -377,7 +392,7 @@ func TestConvertSetsDevice(t *testing.T) {
 			in := encodeFIT(t, syntheticFIT(syntheticMesgs(tt.fileID)))
 			out := convertBytes(t, in)
 			assertSpoofed(t, in, out)
-			assertSameExceptFileID(t, in, out)
+			assertKeepsData(t, in, out)
 		})
 	}
 }
@@ -397,7 +412,7 @@ func TestConvertSetsDeviceInEachFileIDOfASequence(t *testing.T) {
 		t.Fatalf("file_id messages: got %d, want 2", got)
 	}
 	assertSpoofed(t, in, out)
-	assertSameExceptFileID(t, in, out)
+	assertKeepsData(t, in, out)
 }
 
 func TestConvertSetsDeviceInChainedSequences(t *testing.T) {
@@ -414,7 +429,7 @@ func TestConvertSetsDeviceInChainedSequences(t *testing.T) {
 			in := encodeFIT(t, syntheticFIT(syntheticMesgs(defaultFileIDMesg())), syntheticFIT(tt.second))
 			out := convertBytes(t, in)
 			assertSpoofed(t, in, out)
-			assertSameExceptFileID(t, in, out)
+			assertKeepsData(t, in, out)
 		})
 	}
 }
@@ -427,23 +442,68 @@ func TestConvertNoFileIDInFirstSequence(t *testing.T) {
 	}
 }
 
-// The output for the sample must have the file_id of the fitfiletools.com output.
-// All other messages must stay as in the input.
+// fieldMaps returns, for each message of each sequence of b, the field values keyed by the field number.
+// The developer fields have the keys 1000 + field number. The maps ignore the field order,
+// because fitfiletools.com writes the fields in a different order.
+func fieldMaps(t *testing.T, b []byte) [][]map[int]any {
+	t.Helper()
+	var seqs [][]map[int]any
+	for _, fit := range decodeFIT(t, b) {
+		var mesgs []map[int]any
+		for _, m := range fit.Messages {
+			fs := map[int]any{-1: m.Num}
+			for _, f := range m.Fields {
+				fs[int(f.Num)] = f.Value.Any()
+			}
+			for _, f := range m.DeveloperFields {
+				fs[1000+int(f.Num)] = f.Value.Any()
+			}
+			mesgs = append(mesgs, fs)
+		}
+		seqs = append(seqs, mesgs)
+	}
+	return seqs
+}
+
+// COROS Training Hub calculated the training load for the fitfiletools.com output.
+// Thus the output for the sample must have the same messages and field values.
+// Only the header and the field order can be different.
 func TestConvertMatchesReference(t *testing.T) {
 	in := readSample(t, "testdata/1-before.fit")
 	ref := readSample(t, "testdata/1-after.fit")
-	out := convertBytes(t, in)
-	if got, want := fileIDs(t, out), fileIDs(t, ref); !reflect.DeepEqual(got, want) {
-		t.Errorf("file_id:\ngot  %v\nwant %v", got, want)
+	got, want := fieldMaps(t, convertBytes(t, in)), fieldMaps(t, ref)
+	if len(got) != 1 || len(want) != 1 {
+		t.Fatalf("sequences: got %d, want %d, want 1 in each", len(got), len(want))
 	}
-	assertSameExceptFileID(t, in, out)
+	if len(got[0]) != len(want[0]) {
+		t.Fatalf("messages: got %d, want %d", len(got[0]), len(want[0]))
+	}
+	var diffs int
+	for i := range want[0] {
+		if reflect.DeepEqual(got[0][i], want[0][i]) {
+			continue
+		}
+		// The test shows the first 5 different messages only, because a systematic error can affect each record.
+		if diffs++; diffs <= 5 {
+			t.Errorf("message %d:\ngot  %v\nwant %v", i, got[0][i], want[0][i])
+		}
+	}
+	if diffs > 5 {
+		t.Errorf("%d messages are different", diffs)
+	}
 }
 
 // The other sample tests decode the input and the output with the same decoder.
 // Thus they cannot see data that the decoder drops on the two sides. This test compares the bytes.
+// The added enhanced_* fields move all bytes after the first definition that gets a field.
+// Thus the test converts with the device change only, so that it checks the decode and the encode.
 func TestConvertChangesOnlyDeviceBytesOfSample(t *testing.T) {
 	in := readSample(t, "testdata/1-before.fit")
-	out := convertBytes(t, in)
+	var buf bytes.Buffer
+	if err := convertWith(bytes.NewReader(in), &buf, spoofDevice); err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	out := buf.Bytes()
 	if len(out) != len(in) {
 		t.Fatalf("length: got %d, want %d", len(out), len(in))
 	}
@@ -493,5 +553,108 @@ func TestConvertRefusesDataThatTheDecoderDrops(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Errorf("output: got %d bytes, want none", out.Len())
+	}
+}
+
+func TestConvertAddsEnhancedFields(t *testing.T) {
+	tests := []struct {
+		name string
+		mesg proto.Message
+		// want has the expected value of each enhanced_* field. A nil value means that the field must be absent.
+		want map[byte]any
+	}{
+		{
+			// The scale and the offset are the same, so the raw value stays.
+			name: "record speed and altitude",
+			mesg: proto.Message{Num: mesgnum.Record, Fields: []proto.Field{
+				field(mesgnum.Record, fieldnum.RecordTimestamp, proto.Uint32(1100000001)),
+				field(mesgnum.Record, fieldnum.RecordSpeed, proto.Uint16(7891)),
+				field(mesgnum.Record, fieldnum.RecordAltitude, proto.Uint16(2536)),
+			}},
+			want: map[byte]any{fieldnum.RecordEnhancedSpeed: uint32(7891), fieldnum.RecordEnhancedAltitude: uint32(2536)},
+		},
+		{
+			// 8024 / 1000 * 1000 is 8023.999… in float64. A conversion that truncates gives 8023.
+			name: "record speed with a float rounding error",
+			mesg: proto.Message{Num: mesgnum.Record, Fields: []proto.Field{
+				field(mesgnum.Record, fieldnum.RecordTimestamp, proto.Uint32(1100000001)),
+				field(mesgnum.Record, fieldnum.RecordSpeed, proto.Uint16(8024)),
+			}},
+			want: map[byte]any{fieldnum.RecordEnhancedSpeed: uint32(8024)},
+		},
+		{
+			// respiration_rate has the scale 1, enhanced_respiration_rate has the scale 100.
+			name: "record respiration rate",
+			mesg: proto.Message{Num: mesgnum.Record, Fields: []proto.Field{
+				field(mesgnum.Record, fieldnum.RecordTimestamp, proto.Uint32(1100000001)),
+				field(mesgnum.Record, fieldnum.RecordRespirationRate, proto.Uint8(15)),
+			}},
+			want: map[byte]any{fieldnum.RecordEnhancedRespirationRate: uint16(1500)},
+		},
+		{
+			// An invalid value means "no data". An enhanced field with a value would state data that does not exist.
+			name: "record with invalid speed",
+			mesg: proto.Message{Num: mesgnum.Record, Fields: []proto.Field{
+				field(mesgnum.Record, fieldnum.RecordTimestamp, proto.Uint32(1100000001)),
+				field(mesgnum.Record, fieldnum.RecordSpeed, proto.Uint16(basetype.Uint16Invalid)),
+			}},
+			want: map[byte]any{fieldnum.RecordEnhancedSpeed: nil},
+		},
+		{
+			// A stored enhanced field can have a different value from the base field. It stays.
+			name: "record with stored enhanced_speed",
+			mesg: proto.Message{Num: mesgnum.Record, Fields: []proto.Field{
+				field(mesgnum.Record, fieldnum.RecordTimestamp, proto.Uint32(1100000001)),
+				field(mesgnum.Record, fieldnum.RecordSpeed, proto.Uint16(5000)),
+				field(mesgnum.Record, fieldnum.RecordEnhancedSpeed, proto.Uint32(5123)),
+			}},
+			want: map[byte]any{fieldnum.RecordEnhancedSpeed: uint32(5123)},
+		},
+		{
+			name: "record without speed",
+			mesg: proto.Message{Num: mesgnum.Record, Fields: []proto.Field{
+				field(mesgnum.Record, fieldnum.RecordTimestamp, proto.Uint32(1100000001)),
+				field(mesgnum.Record, fieldnum.RecordHeartRate, proto.Uint8(120)),
+			}},
+			want: map[byte]any{fieldnum.RecordEnhancedSpeed: nil, fieldnum.RecordEnhancedAltitude: nil},
+		},
+		{
+			name: "lap speed",
+			mesg: proto.Message{Num: mesgnum.Lap, Fields: []proto.Field{
+				field(mesgnum.Lap, fieldnum.LapTimestamp, proto.Uint32(1100000002)),
+				field(mesgnum.Lap, fieldnum.LapAvgSpeed, proto.Uint16(7891)),
+				field(mesgnum.Lap, fieldnum.LapMaxSpeed, proto.Uint16(9182)),
+			}},
+			want: map[byte]any{fieldnum.LapEnhancedAvgSpeed: uint32(7891), fieldnum.LapEnhancedMaxSpeed: uint32(9182)},
+		},
+		{
+			name: "session speed and altitude",
+			mesg: proto.Message{Num: mesgnum.Session, Fields: []proto.Field{
+				field(mesgnum.Session, fieldnum.SessionTimestamp, proto.Uint32(1100000003)),
+				field(mesgnum.Session, fieldnum.SessionAvgSpeed, proto.Uint16(8576)),
+				field(mesgnum.Session, fieldnum.SessionMinAltitude, proto.Uint16(2500)),
+			}},
+			want: map[byte]any{fieldnum.SessionEnhancedAvgSpeed: uint32(8576), fieldnum.SessionEnhancedMinAltitude: uint32(2500)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := encodeFIT(t, syntheticFIT([]proto.Message{defaultFileIDMesg(), tt.mesg}))
+			out := convertBytes(t, in)
+			assertKeepsData(t, in, out)
+			m := decodeFIT(t, out)[0].Messages[1]
+			for num, want := range tt.want {
+				f := m.FieldByNum(num)
+				switch {
+				case want == nil && f != nil:
+					t.Errorf("field %d: got %v, want no field", num, f.Value.Any())
+				case want == nil:
+				case f == nil:
+					t.Errorf("field %d: got no field, want %v", num, want)
+				case f.Value.Any() != want:
+					t.Errorf("field %d: got %v (%T), want %v (%T)", num, f.Value.Any(), f.Value.Any(), want, want)
+				}
+			}
+		})
 	}
 }
