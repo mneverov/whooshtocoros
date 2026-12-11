@@ -38,7 +38,16 @@ The tool changes two fields of the `file_id` message:
 | `manufacturer` | `331` | `1` (Garmin) |
 | `product` | `3570` | `3121` (Edge 530) |
 
-All other data stays: records, laps, session, developer fields, unknown fields, the serial number, and the header versions. For the sample export in `testdata/`, the output has the same size as the input, and only 6 bytes are different (the two fields and the file CRC).
+The tool also adds the `enhanced_*` fields, as the "Device Changer" of fitfiletools.com does. COROS calculated no training load for a file with only the `file_id` change. It calculated the training load for the same activity after the `enhanced_*` fields were added.
+
+The FIT profile defines each `enhanced_*` field as a component of a shorter field. The tool adds such a field only when the message does not have it, and only when the source field has a valid value. The physical value stays the same. Examples:
+
+| Message | Source field | Added field |
+|---|---|---|
+| `record` | `speed`, `altitude` | `enhanced_speed`, `enhanced_altitude` |
+| `lap`, `session` | `avg_speed`, `max_speed`, `avg_altitude`, `min_altitude`, `max_altitude` | `enhanced_avg_speed`, `enhanced_max_speed`, `enhanced_avg_altitude`, `enhanced_min_altitude`, `enhanced_max_altitude` |
+
+All other data stays: records, laps, session, developer fields, unknown fields, the serial number, and the header versions. For the sample export in `testdata/`, the output has the same messages and field values as the fitfiletools.com output. Only the field order and the profile version in the header are different.
 
 The device is fixed. There is no flag to select a different device.
 

@@ -31,7 +31,7 @@ func assertConverted(t *testing.T, in []byte, path string) {
 		t.Fatalf("read output: %v", err)
 	}
 	assertSpoofed(t, in, out)
-	assertSameExceptFileID(t, in, out)
+	assertKeepsData(t, in, out)
 }
 
 // assertDirFiles checks that dir has exactly the files in want.
