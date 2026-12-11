@@ -92,6 +92,7 @@ Key design decisions:
 - **No component expansion.** The default decoder overwrites a stored field with the value that it calculates from a component. Example: a record with `speed=5000` and `enhanced_speed=5123` comes back with `enhanced_speed=5000`. `decoder.WithNoComponentExpansion()` prevents this.
 - **Only `file_id` changes.** The sample files have no `device_info` message, and fitfiletools.com added none. Thus the tool does not touch `device_info`.
 - **The tool does not add the `enhanced_*` fields.** fitfiletools.com added them, but they repeat values that the file already has. This is a hypothesis: COROS needs only the `file_id` change. The manual check in "Post-Completion" decides it.
+  - ⚠️ The manual check disproved the hypothesis. For a second MyWhoosh export, COROS calculated no training load with the `file_id` change only, and it calculated the training load after the `enhanced_*` fields were added. PR [#1](https://github.com/mneverov/whooshtocoros/pull/1) (merge `a41924b`) adds the fields.
 - **The device is fixed: Garmin Edge 530.** This is the only combination that the manual test confirmed. Flags for other devices are out of scope.
 - **The serial number stays.** fitfiletools.com did not change it.
 - **The input file is never changed.** The tool writes a new file and stops if the output path exists.
@@ -225,6 +226,7 @@ This task adds no production code, so it has no unit tests.
 - Upload the output file of the tool to COROS Training Hub.
 - Check that COROS shows the training load for the activity.
 - If COROS shows no training load, the hypothesis about the `enhanced_*` fields is wrong. Then add a task that adds `enhanced_speed`, `enhanced_altitude`, `enhanced_avg_speed`, and `enhanced_max_speed` as fitfiletools.com does.
+- ⚠️ Result: COROS showed no training load for the output of this plan. PR [#1](https://github.com/mneverov/whooshtocoros/pull/1) adds the `enhanced_*` fields. With them, COROS shows the training load.
 
 **Open decisions:**
 - Git: the directory is not a git repository. The user decides if and when `git init` runs.
